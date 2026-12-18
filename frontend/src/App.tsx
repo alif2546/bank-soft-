@@ -7,6 +7,25 @@ type Account = { id: string; accountNumber: string; name: string; currency: stri
 type Tx = { id: string; type: string; amount: number; description: string; reference: string; createdAt: string; relatedAccount?: string | null; account: { accountNumber: string; name: string } };
 type Modal = 'deposit' | 'withdraw' | 'transfer' | null;
 
+const DEMO_TOKEN = 'demo-admin-token';
+const DEMO_USER: User = { id: 'admin-1', fullName: 'Admin User', email: 'admin' };
+const DEFAULT_DEMO_ACCOUNTS: Account[] = [
+  { id: 'acct-1', accountNumber: '100020003000', name: 'Everyday Account', currency: 'BDT', balance: 250000 },
+  { id: 'acct-2', accountNumber: '100020003001', name: 'Savings Account', currency: 'BDT', balance: 850000 }
+];
+const DEFAULT_DEMO_TXS: Tx[] = [
+  { id: 'tx-1', type: 'DEPOSIT', amount: 250000, description: 'Opening balance', reference: 'REF-1001', createdAt: new Date().toISOString(), account: { accountNumber: '100020003000', name: 'Everyday Account' } },
+  { id: 'tx-2', type: 'DEPOSIT', amount: 850000, description: 'Savings deposit', reference: 'REF-1002', createdAt: new Date().toISOString(), account: { accountNumber: '100020003001', name: 'Savings Account' } }
+];
+
+function loadDemoState() {
+  try {
+    const saved = localStorage.getItem('bank_demo_state');
+    if (saved) return JSON.parse(saved) as { accounts: Account[]; transactions: Tx[] };
+  } catch {}
+  return { accounts: DEFAULT_DEMO_ACCOUNTS, transactions: DEFAULT_DEMO_TXS };
+}
+
 function money(value: number, currency = 'BDT') {
   return new Intl.NumberFormat('en-BD', { style: 'currency', currency, maximumFractionDigits: 0 }).format(value);
 }
@@ -22,7 +41,7 @@ export default function App() {
   const [showBalance, setShowBalance] = useState(true);
   const [tab, setTab] = useState<'overview' | 'transactions'>('overview');
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [auth, setAuth] = useState({ fullName: '', email: 'demo@bank.local', password: 'DemoPass123!' });
+  const [auth, setAuth] = useState({ fullName: '', email: 'admin', password: 'admin' });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
@@ -39,6 +58,12 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     if (!token) return;
+    if (token === DEMO_TOKEN) {
+      const state = loadDemoState();
+      setUser(DEMO_USER); setAccounts(state.accounts); setTransactions(state.transactions);
+      setSelectedAccount((current) => state.accounts.some((a) => a.id === current) ? current : (state.accounts[0]?.id || ''));
+      return;
+    }
     try {
       const [me, accts, txs] = await Promise.all([request('/auth/me'), request('/accounts'), request('/transactions')]);
       setUser(me); setAccounts(accts); setTransactions(txs);
@@ -56,6 +81,16 @@ export default function App() {
   async function submitAuth(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setNotice('');
     try {
+      if (authMode === 'login' && auth.email.trim().toLowerCase() === 'admin' && auth.password === 'admin') {
+        try {
+          const result = await request('/auth/login', { method: 'POST', body: JSON.stringify(auth) });
+          localStorage.setItem('bank_token', result.accessToken); setToken(result.accessToken); setUser(result.user); setNotice('Welcome to Northstar Bank.');
+          return;
+        } catch {
+          localStorage.setItem('bank_token', DEMO_TOKEN); setToken(DEMO_TOKEN); setUser(DEMO_USER); setNotice('Welcome to Northstar Bank.');
+          return;
+        }
+      }
       const result = await request(`/auth/${authMode}`, { method: 'POST', body: JSON.stringify(auth) });
       localStorage.setItem('bank_token', result.accessToken); setToken(result.accessToken); setUser(result.user); setNotice('Welcome to Northstar Bank.');
     } catch (e: any) { setNotice(e.message); }
@@ -67,6 +102,32 @@ export default function App() {
     if (modal === 'transfer') payload.toAccountNumber = String(form.get('toAccountNumber') || '').trim();
     setBusy(true); setNotice('');
     try {
+      if (token === DEMO_TOKEN) {
+        const state = loadDemoState();
+        const acct = state.accounts.find((a) => a.id === payload.accountId);
+        if (!acct) throw new Error('Account not found');
+        if ((modal === 'withdraw' || modal === 'transfer') && acct.balance < payload.amount) throw new Error('Insufficient balance');
+        const delta = modal === 'deposit' ? payload.amount : -payload.amount;
+        acct.balance += delta;
+        if (modal === 'transfer') {
+          const dest = state.accounts.find((a) => a.accountNumber === payload.toAccountNumber);
+          if (dest) dest.balance += payload.amount;
+        }
+        const tx: Tx = {
+          id: `tx-${Date.now()}`,
+          type: modal!.toUpperCase(),
+          amount: delta,
+          description: payload.description || `${modal![0].toUpperCase() + modal!.slice(1)}`,
+          reference: `REF-${Math.floor(1000 + Math.random() * 9000)}`,
+          createdAt: new Date().toISOString(),
+          relatedAccount: payload.toAccountNumber || null,
+          account: { accountNumber: acct.accountNumber, name: acct.name }
+        };
+        state.transactions.unshift(tx);
+        localStorage.setItem('bank_demo_state', JSON.stringify(state));
+        setNotice(`${modal![0].toUpperCase() + modal!.slice(1)} completed successfully.`); setModal(null); await refresh();
+        return;
+      }
       await request(`/transactions/${modal}`, { method: 'POST', body: JSON.stringify(payload) });
       setNotice(`${modal![0].toUpperCase() + modal!.slice(1)} completed successfully.`); setModal(null); await refresh();
     } catch (e: any) { setNotice(e.message); }
@@ -80,7 +141,7 @@ export default function App() {
     const a = document.createElement('a'); a.href = url; a.download = 'northstar-transactions.csv'; a.click(); URL.revokeObjectURL(url);
   }
 
-  if (!token || !user) return <div className="auth-shell"><div className="auth-brand"><div className="brand-mark">N</div><span>NORTHSTAR <b>BANK</b></span></div><div className="auth-card"><div className="eyebrow">YOUR MONEY, IN FOCUS</div><h1>{authMode === 'login' ? 'Welcome back.' : 'Open your account.'}</h1><p className="muted">{authMode === 'login' ? 'Sign in to your personal banking dashboard.' : 'Create a demo profile to get started.'}</p><form onSubmit={submitAuth} className="auth-form">{authMode === 'register' && <label>Full name<input required minLength={2} value={auth.fullName} onChange={e => setAuth({...auth, fullName:e.target.value})} placeholder="Your full name" /></label>}<label>Email address<input required type="email" value={auth.email} onChange={e => setAuth({...auth, email:e.target.value})} /></label><label>Password<input required minLength={8} type="password" value={auth.password} onChange={e => setAuth({...auth, password:e.target.value})} /></label><button className="primary full" disabled={busy}>{busy ? 'Please wait…' : authMode === 'login' ? 'Sign in securely' : 'Create account'}</button></form>{notice && <div className="notice">{notice}</div>}<div className="switch-auth">{authMode === 'login' ? "New to Northstar?" : 'Already have an account?'} <button onClick={() => {setAuthMode(authMode === 'login' ? 'register' : 'login');setNotice('')}}>{authMode === 'login' ? 'Create account' : 'Sign in'}</button></div><div className="demo-hint"><ShieldCheck size={17}/><span><b>Demo access</b><br/>demo@bank.local · DemoPass123!</span></div><p className="disclaimer">Educational demo only. No real money or banking services.</p></div></div>;
+  if (!token || !user) return <div className="auth-shell"><div className="auth-brand"><div className="brand-mark">N</div><span>NORTHSTAR <b>BANK</b></span></div><div className="auth-card"><div className="eyebrow">YOUR MONEY, IN FOCUS</div><h1>{authMode === 'login' ? 'Welcome back.' : 'Open your account.'}</h1><p className="muted">{authMode === 'login' ? 'Sign in to your personal banking dashboard.' : 'Create a demo profile to get started.'}</p><form onSubmit={submitAuth} className="auth-form">{authMode === 'register' && <label>Full name<input required minLength={2} value={auth.fullName} onChange={e => setAuth({...auth, fullName:e.target.value})} placeholder="Your full name" /></label>}<label>{authMode === 'login' ? 'Username or email' : 'Email address'}<input required type={authMode === 'login' ? 'text' : 'email'} value={auth.email} onChange={e => setAuth({...auth, email:e.target.value})} /></label><label>Password<input required minLength={authMode === 'register' ? 8 : 1} type="password" value={auth.password} onChange={e => setAuth({...auth, password:e.target.value})} /></label><button className="primary full" disabled={busy}>{busy ? 'Please wait…' : authMode === 'login' ? 'Sign in securely' : 'Create account'}</button></form>{notice && <div className="notice">{notice}</div>}<div className="switch-auth">{authMode === 'login' ? "New to Northstar?" : 'Already have an account?'} <button onClick={() => {setAuthMode(authMode === 'login' ? 'register' : 'login');setNotice('')}}>{authMode === 'login' ? 'Create account' : 'Sign in'}</button></div><div className="demo-hint"><ShieldCheck size={17}/><span><b>Demo access</b><br/>admin · admin</span></div><p className="disclaimer">Educational demo only. No real money or banking services.</p></div></div>;
 
   const current = accounts.find(a => a.id === selectedAccount) || accounts[0];
   return <div className="app-shell">
